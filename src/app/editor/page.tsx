@@ -4567,7 +4567,18 @@ function EditorPageContent() {
               }
 
               if (hasChanges) {
-                modificationsMap.set(mapAddress, modifications);
+                // MERGE, don't replace: the imported file's byte diffs (keys =
+                // byte offsets, "12") only flag the map as modified, while the
+                // version's SAVED edits for this map (keys "row-col", loaded
+                // just above) must survive. Replacing them dropped every edit
+                // made on a map the imported file had already tuned whenever
+                // the version was loaded again (switching back to it,
+                // reopening the project), and the next save then erased those
+                // edits from disk. The two key sets never overlap.
+                modificationsMap.set(mapAddress, {
+                  ...modifications,
+                  ...(modificationsMap.get(mapAddress) || {}),
+                });
               }
             }
           }
