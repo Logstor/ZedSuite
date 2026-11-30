@@ -3079,10 +3079,15 @@ const [axesSwapped, setAxesSwapped] = useState<boolean>(false); // Track if axes
   // ne réappliquer qu'un jeu nouveau et revenir au fichier s'il les retire
   const lastAppliedInitialXRef = useRef<string>("");
   const lastAppliedInitialYRef = useRef<string>("");
+  // Last parent modifications seen by the effect below: tells a NEW parent
+  // state (version loaded, changes discarded) apart from a mere re-extraction.
+  const lastSeenInitialChangedCellsRef = useRef(initialChangedCells);
 
   // Mettre ├á jour les ├®tats avec les donn├®es extraites
   useEffect(() => {
     if (extractedData) {
+      const parentPushedNewState = lastSeenInitialChangedCellsRef.current !== initialChangedCells;
+      lastSeenInitialChangedCellsRef.current = initialChangedCells;
       setAxisIsIndex({ x: !!extractedData.xAxisIsIndex, y: !!extractedData.yAxisIsIndex });
       // D'abord stocker les valeurs originales
       originalValuesRef.current = extractedData.mapValues.map(row => [...row]);
@@ -3121,6 +3126,19 @@ const [axesSwapped, setAxesSwapped] = useState<boolean>(false); // Track if axes
           })
         );
         if (!scaleChanged) setChangedCells(applied);
+      } else if (!scaleChanged && parentPushedNewState) {
+        // The parent no longer has any modification for this map (the opened
+        // version has no edit on it, or changes were discarded): clear the
+        // local state too, as mapValues is just below. Kept, it carried the
+        // PREVIOUS version's edits whenever the window stayed open across a
+        // version switch (the post-mount sync effect skipped "{}" because
+        // lastProcessedInitialChanges was still "{}" from mount). Pasting
+        // rows copied from that previous version then rebuilt exactly those
+        // stale edits: no change reached the parent, SAVE stayed disabled,
+        // the checksum reported "already valid" and the paste vanished on the
+        // next version switch. Any other paste pushed the other version's
+        // edits into this one along with it.
+        setChangedCells((prev) => (Object.keys(prev).length === 0 ? prev : {}));
       }
 
       setMapValues(initialValues);

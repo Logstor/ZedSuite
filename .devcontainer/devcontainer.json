@@ -1,0 +1,8 @@
+{
+  "name": "ZedSuite",
+  "build": {
+    "dockerfile": "./Dockerfile"
+  },
+  "remoteUser": "dev",
+  "updateRemoteUserUID": true,
+}

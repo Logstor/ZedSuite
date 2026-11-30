@@ -2961,7 +2961,8 @@ impl EDC16U31Detector {
 
     /// Check Atmospheric pressure axis (600-1100 mbar)
     fn is_valid_atmospheric_axis(&self, values: &[u16]) -> bool {
-        if values.len() != 10 {
+        let length = values.len();
+        if length != 4 && length != 10 {
             return false;
         }
 
@@ -7261,49 +7262,49 @@ impl EDC16U31Detector {
     /// - Located near the larger Lambda Calculation maps
     pub fn detect_small_lambda_maps(&self, data: &[u8], detected: &HashSet<u32>) -> Vec<DetectedMap> {
         let mut maps = Vec::new();
-        
+
         let (scan_start, scan_end) = self.get_data_section_range(data.len());
-        
+
         // Search for small 2D map headers: [00 02][00 02], [00 03][00 02], [00 02][00 03]
         for offset in (scan_start..scan_end.saturating_sub(100)).step_by(2) {
             // Check header signature
             if data[offset] != 0x00 || data[offset + 2] != 0x00 {
                 continue;
             }
-            
+
             let rows = data[offset + 1] as usize;
             let cols = data[offset + 3] as usize;
-            
+
             // Only look for small maps (2-3 rows/cols)
             if rows < 2 || rows > 3 || cols < 2 || cols > 3 {
                 continue;
             }
-            
+
             let y_axis_size = rows * 2;
             let x_axis_size = cols * 2;
             let data_size = rows * cols * 2;
-            
+
             let y_axis_addr = offset + 4;
             let x_axis_addr = y_axis_addr + y_axis_size;
             let data_addr = x_axis_addr + x_axis_size;
-            
+
             // Check bounds
             if data_addr + data_size > data.len() {
                 continue;
             }
-            
+
             // Skip if already detected
             if detected.contains(&(data_addr as u32)) {
                 continue;
             }
-            
+
             // Read Y axis (RPM)
             let mut y_values = Vec::with_capacity(rows);
             for i in 0..rows {
                 let val = ((data[y_axis_addr + i * 2] as u16) << 8) | (data[y_axis_addr + i * 2 + 1] as u16);
                 y_values.push(val);
             }
-            
+
             // Validate Y axis: should be RPM values (500-5000 range, increasing)
             // Also require reasonable span (at least 500 RPM for 2 values, 1000 for 3 values)
             let y_span = y_values.last().unwrap_or(&0).saturating_sub(*y_values.first().unwrap_or(&0));
@@ -7335,7 +7336,7 @@ impl EDC16U31Detector {
             if !x_valid {
                 continue;
             }
-            
+
             // Validate data values: Lambda calculation values are typically 800-1500 (0.8-1.5 lambda)
             // or IQ-like values 500-2000
             let mut valid_count = 0;
@@ -7345,11 +7346,11 @@ impl EDC16U31Detector {
                     valid_count += 1;
                 }
             }
-            
+
             if valid_count < (rows * cols * 80 / 100) {
                 continue;
             }
-            
+
             log::debug!("🎯 [EDC16] Found small Smoke Limiter by Lambda at 0x{:X} ({}x{}, Y: {}-{} RPM, X: {}-{} mg/stroke)",
                       data_addr, rows, cols, y_values[0], y_values[rows-1],
                       x_values[0], x_values[cols-1]);
@@ -7376,10 +7377,10 @@ impl EDC16U31Detector {
             map.x_label = Some("mg/stroke".to_string());
             map.x_axis_correction = Some(0.1);
             map.x_axis_offset = Some(0.0);
-            
+
             maps.push(map);
         }
-        
+
         log::debug!("🔧 [EDC16] Small Lambda map detection: found {} maps", maps.len());
         maps
     }
@@ -8583,11 +8584,13 @@ impl EDC16U31Detector {
     /// - Value: typical idle RPM (600-900, raw value ~0x0258-0x0384)
     ///
     /// Structure for Idle Speed Correction by Engine Temp:
-    /// - Header: [00 02 00 04] for 2x4 or [00 04 00 04] for 4x4
-    /// - Signature before header: [09 E3] (temp axis marker)
-    /// - X axis: 4 temperature values (engine temp in Kelvin*10, e.g., 2531 = -20°C, 3181 = 60°C)
-    /// - Y axis: 2 or 4 values (correction factors or RPM offsets)
-    /// - Data: 2×4 or 4×4 RPM values (800-1500 rpm range)
+    /// - Header: [00 rows][00 04], rows = 2..=6 (e.g. [00 05 00 04] Passat 0x1DB5FE)
+    /// - First axis: `rows` engine temperatures (Kelvin*10, e.g. 2530 = -20.1°C, 3381 = 65°C)
+    /// - Second axis: 4 atmospheric pressures in mbar (e.g. 750, 850, 900, 950)
+    /// - Data: rows × 4 RPM values, one row of 4 (one per pressure) per temperature
+    /// - Display: like every [00 rows][00 cols] map in this detector (see the
+    ///   Torque Limiter), X/columns = second axis (pressure), Y/rows = first
+    ///   axis (temperature)
     pub fn detect_idle_speed_maps(&self, data: &[u8], detected: &HashSet<u32>) -> Vec<DetectedMap> {
         let mut maps = Vec::new();
         let mut single_value_count = 0;
@@ -8615,9 +8618,13 @@ impl EDC16U31Detector {
 
             // Structure for 2D maps in EDC16:
             // Header: [00 rows][00 cols]
-            // First axis (X): `rows` values (temperature)
-            // Second axis (Y): `cols` values (RPM correction)
+            // First axis: `rows` values (temperature)
+            // Second axis: `cols` values (atmospheric pressure, mbar)
             // Data: rows × cols values
+            // NOTE: the local names x_axis_* / y_axis_* below follow the storage
+            // order (first / second axis). For display they are swapped when the
+            // DetectedMap is built: X = second axis, Y = first axis.
+
 
             // X axis (temperature) starts after header - has `rows` values
             let x_axis_start = i + 4;
@@ -8671,7 +8678,7 @@ impl EDC16U31Detector {
                 continue;
             }
 
-            // Read Y axis (RPM correction values)
+            // Read second axis (atmospheric pressure, mbar)
             let mut y_values = Vec::new();
             for j in (y_axis_start..y_axis_end).step_by(2) {
                 if j + 1 < data.len() {
@@ -8680,8 +8687,8 @@ impl EDC16U31Detector {
                 }
             }
 
-            // Validate Y axis (should be reasonable RPM-like values: 600-1500)
-            if !self.is_valid_idle_rpm_correction_axis(&y_values) {
+            // Validate second axis (range check unchanged: 500-1800, mbar values fit)
+            if !self.is_valid_atmospheric_axis(&y_values) {
                 continue;
             }
 
@@ -8748,17 +8755,17 @@ impl EDC16U31Detector {
             map.offset = Some(0.0);
             map.confidence = 0.88;
 
-            // X axis (temperature)
-            map.x_axis_address = Some(x_axis_start as u32);
-            map.x_label = Some("Engine temp".to_string());
-            map.x_axis_correction = Some(0.1);  // Kelvin*10 to Kelvin
-            map.x_axis_offset = Some(-273.15); // Kelvin to Celsius
+            // X axis (columns): second stored axis = `cols` atmospheric pressures
+            map.x_axis_address = Some(y_axis_start as u32);
+            map.x_label = Some("Atm. pressure [mbar]".to_string());
+            map.x_axis_correction = Some(1.0);
+            map.x_axis_offset = Some(0.0);
 
-            // Y axis
-            map.y_axis_address = Some(y_axis_start as u32);
-            map.y_label = Some("rpm".to_string());
-            map.y_axis_correction = Some(1.0);
-            map.y_axis_offset = Some(0.0);
+            // Y axis (rows): first stored axis = `rows` engine temperatures
+            map.y_axis_address = Some(x_axis_start as u32);
+            map.y_label = Some("Engine temp".to_string());
+            map.y_axis_correction = Some(0.1);  // Kelvin*10 to Kelvin
+            map.y_axis_offset = Some(-273.15);  // Kelvin to Celsius
 
             maps.push(map);
         }
@@ -8775,17 +8782,17 @@ impl EDC16U31Detector {
         // Collect all axis address ranges to exclude
         let mut axis_ranges: Vec<(usize, usize)> = Vec::new();
         for m in &maps {
-            // X axis range - has `rows` values (temperature axis)
+            // X axis range - has `cols` values (atmospheric pressure axis)
             if let Some(x_addr) = m.x_axis_address {
-                if let MapDimensions::TwoDimensional { rows, cols: _ } = m.dimensions {
-                    let x_size = rows * 2; // rows values × 2 bytes
+                if let MapDimensions::TwoDimensional { rows: _, cols } = m.dimensions {
+                    let x_size = cols * 2; // cols values × 2 bytes
                     axis_ranges.push((x_addr as usize, x_addr as usize + x_size));
                 }
             }
-            // Y axis range - has `cols` values (RPM correction axis)
+            // Y axis range - has `rows` values (temperature axis)
             if let Some(y_addr) = m.y_axis_address {
-                if let MapDimensions::TwoDimensional { rows: _, cols } = m.dimensions {
-                    let y_size = cols * 2; // cols values × 2 bytes
+                if let MapDimensions::TwoDimensional { rows, cols: _ } = m.dimensions {
+                    let y_size = rows * 2; // rows values × 2 bytes
                     axis_ranges.push((y_addr as usize, y_addr as usize + y_size));
                 }
             }

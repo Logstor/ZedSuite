@@ -34,7 +34,7 @@ reqwest = { version = "0.12", features = ["json"] }
 # slightly smaller exe, at the cost of much longer builds.
 [profile.release]
 opt-level = 3
-lto = "thin"
+lto = "fat"
 codegen-units = 16
 strip = true
 
