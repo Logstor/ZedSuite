@@ -1,4 +1,0 @@
-package-lock.json filter=lfs diff=lfs merge=lfs -text
-src-tauri/Cargo.lock filter=lfs diff=lfs merge=lfs -text
-package-lock.json !text !filter !merge !diff
-src-tauri/Cargo.lock !text !filter !merge !diff
